@@ -3,12 +3,16 @@
 
 Run from the SwanWeave root:
     python utils/pyroom_sim/precompute_vae.py
+    CUDA_VISIBLE_DEVICES=0,1,2,3 python utils/pyroom_sim/precompute_vae.py
     python utils/pyroom_sim/precompute_vae.py --metadata /data/rendered_metadata/edit_train.jsonl
-Only posterior PT files are written; input metadata is never changed.
+By default, one process per visible CUDA GPU extracts complete audio files.
+Only the parent process displays progress. Only posterior PT files are written;
+input metadata is never changed.
 """
 
 import argparse
 import json
+import multiprocessing as mp
 import os
 from pathlib import Path
 import sys
@@ -131,6 +135,82 @@ def save_posterior(destination, payload):
         temporary.unlink(missing_ok=True)
 
 
+class PosteriorExtractor:
+    """Keep one VAE per device and load it only when an audio needs encoding."""
+
+    def __init__(self, device, suffix, overwrite):
+        self.device = torch.device(device)
+        self.suffix = suffix
+        self.overwrite = overwrite
+        self.vae = None
+        self.vae_info = None
+
+    def __call__(self, path):
+        destination = Path(_default_posterior_path(str(path), self.suffix))
+        if destination.exists() and not self.overwrite:
+            if _load_vae_posterior(str(destination)) is None:
+                raise ValueError(f"Unreadable posterior; regenerate with --overwrite: {destination}")
+            return "skipped"
+        if self.vae is None:
+            if self.device.type == "cuda":
+                torch.cuda.set_device(self.device)
+            self.vae, self.vae_info = build_stable_audio_vae(self.device)
+        payload = encode_posterior(self.vae, self.vae_info, path, self.device)
+        save_posterior(destination, payload)
+        return "encoded"
+
+
+# Each spawned process owns its extractor and full VAE.
+_worker_extractor = None
+
+
+def initialize_worker(device_queue, settings, suffix, overwrite):
+    global _worker_extractor
+    hparams.clear()
+    hparams.update(settings)
+    _worker_extractor = PosteriorExtractor(device_queue.get(), suffix, overwrite)
+
+
+def process_audio(path):
+    return _worker_extractor(path)
+
+
+def extraction_devices(requested_device):
+    if requested_device is not None:
+        device = torch.device(requested_device)
+        if device.type == "cuda" and device.index is None:
+            device = torch.device("cuda:0")
+        return [str(device)]
+    if torch.cuda.is_available():
+        return [f"cuda:{index}" for index in range(torch.cuda.device_count())]
+    return ["cpu"]
+
+
+def extract_posteriors(audio_paths, devices, suffix, overwrite):
+    """Dynamically distribute files; workers return only encoded/skipped status."""
+    if not audio_paths:
+        return
+    if torch.device(devices[0]).type != "cuda":
+        extractor = PosteriorExtractor(devices[0], suffix, overwrite)
+        yield from map(extractor, audio_paths)
+        return
+
+    context = mp.get_context("spawn")
+    device_queue = context.Queue()
+    for device in devices:
+        device_queue.put(device)
+    try:
+        with context.Pool(
+            processes=len(devices),
+            initializer=initialize_worker,
+            initargs=(device_queue, dict(hparams), suffix, overwrite),
+        ) as pool:
+            yield from pool.imap_unordered(process_audio, audio_paths, chunksize=1)
+    finally:
+        device_queue.close()
+        device_queue.join_thread()
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--metadata", type=Path, nargs="+",
@@ -138,7 +218,7 @@ def parse_args():
     parser.add_argument("--data-root", type=Path, default=DATA_ROOT)
     parser.add_argument("--config", default="egs/spat_audio_edit.yaml")
     parser.add_argument("--hparams", default="")
-    parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
+    parser.add_argument("--device", help="Use one explicit device; default: all visible CUDA GPUs, or CPU.")
     parser.add_argument("--limit", type=int, help="Maximum number of unique audio files.")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
@@ -161,19 +241,10 @@ def main():
     with Progress(desc="Reading rendered metadata", unit="rows") as progress:
         audio_paths = collect_audio(metadata, root, args.limit, progress)
         progress.reset(total=len(audio_paths), desc="Encoding FOA VAE posteriors", unit="audio")
-        vae = None
+        devices = extraction_devices(args.device)
         counts = {"encoded": 0, "skipped": 0}
-        for path in audio_paths:
-            destination = Path(_default_posterior_path(str(path), suffix))
-            if destination.exists() and not args.overwrite:
-                if _load_vae_posterior(str(destination)) is None:
-                    raise ValueError(f"Unreadable posterior; regenerate with --overwrite: {destination}")
-                counts["skipped"] += 1
-            else:
-                if vae is None:
-                    vae, info = build_stable_audio_vae(torch.device(args.device))
-                save_posterior(destination, encode_posterior(vae, info, path, args.device))
-                counts["encoded"] += 1
+        for status in extract_posteriors(audio_paths, devices, suffix, args.overwrite):
+            counts[status] += 1
             progress.update()
             progress.set_postfix(**counts)
         progress.write(f"Unique audio: {len(audio_paths)}; encoded: {counts['encoded']}; "

@@ -36,10 +36,11 @@ class BaseDataset(IterableDataset):
 
     def __init__(self, prefix, hparams, use_fast_dataloader=True, rank_id=0,
                  world_size=1, batch_size=1, node_id=None, node_size=None,
-                 random_frame=True, **kwargs):
+                 random_frame=True, row_filter=None, **kwargs):
         super().__init__()
         self.prefix = prefix
         self.hparams = dict(hparams)
+        self.row_filter = row_filter
         self.use_fast_dataloader = bool(use_fast_dataloader)
         self.batch_size = max(1, int(batch_size))
         self.rank = int(rank_id or 0) + int(node_id or 0) * int(world_size)
@@ -118,6 +119,12 @@ class BaseDataset(IterableDataset):
                 for line_no, line in enumerate(stream, 1):
                     if not line.strip():
                         continue
+                    if self.row_filter is not None:
+                        row = self._decode_chunk([(line_no, line)], path)[0]
+                        if not self.row_filter(row):
+                            continue
+                    # Filter before chunk sharding so every rank/worker receives
+                    # eligible records, even when single/multi rows are grouped.
                     chunk.append((line_no, line))
                     if len(chunk) == group["chunk_size"]:
                         if chunk_index % shards == shard:

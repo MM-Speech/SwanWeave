@@ -230,6 +230,7 @@ modules/vocoder
 /tasks/dataset_utils/*
 !/tasks/dataset_utils/base_dataset.py
 !/tasks/dataset_utils/spat_base_fastdataset.py
+!/tasks/dataset_utils/edit_curriculum.py
 
 # Preference training.
 !/tasks/spat_audio_edit_dpo_task.py

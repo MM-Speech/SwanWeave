@@ -263,14 +263,27 @@ class SpatAudioEditBaseTask(BaseTask):
         if hparams.get("world_size", -1) > 0:
             node_id = hparams["start_rank"] // self.trainer.num_local_gpus
             node_size = self.trainer.num_total_gpus // self.trainer.num_local_gpus
-        dataset = self._get_dataset_cls()(
-            "train", hparams, hparams.get("fast_ds", True),
-            self.trainer.proc_rank_local, self.trainer.num_local_gpus, 1,
-            node_id=node_id, node_size=node_size,
-        )
         seed = hparams.get("dataloader_seed", 1231)
         seed = (self.global_step % seed) + seed
-        return dataset.get_dataloader(seed=seed, num_workers=hparams.get("ds_workers", 4))
+
+        def make_loader(row_filter=None):
+            dataset = self._get_dataset_cls()(
+                "train", hparams, hparams.get("fast_ds", True),
+                self.trainer.proc_rank_local, self.trainer.num_local_gpus, 1,
+                node_id=node_id, node_size=node_size, row_filter=row_filter,
+            )
+            return dataset.get_dataloader(seed=seed, num_workers=hparams.get("ds_workers", 4))
+
+        single_steps = int(hparams.get("single_operation_steps", 0))
+        if single_steps < 0:
+            raise ValueError("single_operation_steps must be nonnegative")
+        if single_steps == 0 or hparams.get("train_base", False):
+            return make_loader()
+        from tasks.dataset_utils.edit_curriculum import EditCurriculumLoader, is_single_operation
+        return EditCurriculumLoader(
+            make_loader(is_single_operation), make_loader(), single_steps,
+            get_step=lambda: self.global_step, log=self.trainer.proc_rank == 0,
+        )
 
     @data_loader
     def test_dataloader(self):

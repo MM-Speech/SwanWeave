@@ -89,8 +89,15 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python tasks/run.py \
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python tasks/run.py \
     --config egs/spat_audio_edit.yaml \
+    --exp_name swanweave_train_single \
+    --hparams "load_ckpt=checkpoints/swanweave_dense_gen,single_operation_steps=300000,max_updates=300000"
+```
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 python tasks/run.py \
+    --config egs/spat_audio_edit.yaml \
     --exp_name swanweave_train \
-    --hparams "load_ckpt=checkpoints/swanweave_dense_gen,max_sentences=8,max_tokens=2000,ds_workers=2"
+    --hparams "load_ckpt=checkpoints/swanweave_train_single,single_operation_steps=0,max_updates=200000,init_edit_lat_proj_from_t2a=False"
 ```
 
 ### Preference training (DPO)

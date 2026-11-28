@@ -6,3 +6,5 @@ base_config:
 train_base: true
 load_ckpt: ''
 init_edit_lat_proj_from_t2a: false
+
+max_updates: 50000

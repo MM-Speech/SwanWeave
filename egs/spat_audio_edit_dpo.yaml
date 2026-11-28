@@ -9,6 +9,7 @@ task_cls: tasks.spat_audio_edit_dpo_task.SpatAudioEditDpoTask
 dpo_model_type: auto
 load_ckpt: ''
 train_base: false
+single_operation_steps: 0  # The editing curriculum applies to supervised training.
 use_moe_ffn: false
 init_edit_lat_proj_from_t2a: false
 use_ema: false
@@ -37,7 +38,7 @@ optimizer:
   lr: 2.0e-5
 scheduler_lr_min: 2.0e-6
 warmup_updates: 200
-max_updates: 10000
+max_updates: 6000
 max_sentences: 1
 max_tokens: 2000
 ds_workers: 2
