@@ -52,12 +52,13 @@ CRW is clip-average ITD error in ms²; FSAD compares network-embedding distribut
 **StereoCRW is their shared pretrained network, not an additional metric**;
 its implementation is inside `metric/crw.py`. GCC is MSE multiplied by 10,000; LSD uses log10 power ratios without a factor of 10.
 
-Requesting LSD/GCC/CRW/FSAD also reports the corresponding `*_LEGACY` scores.
+Requesting LSD/GCC/FSAD also reports the corresponding `*_LEGACY` scores. CRW uses HRTF only.
 All legacy scores use the historical horizontal decoder `L/R = sqrt(2)*W +/- 0.7*Y`,
 with a joint peak limit of 0.99; native stereo is unchanged. They share the same selected
-clips, reference duration, metric formulas and units as the current versions.
-Legacy scores are computed only after selection and never enter candidate ranking;
-CRW and FSAD share one legacy feature extraction per clip.
+clips and reference duration. GCC_LEGACY restores May's additive-epsilon normalization
+and lag bounds, still reporting MSE x10000.
+LSD and FSAD retain their existing formulas and scales.
+Legacy scores are computed only after selection and never enter candidate ranking.
 Historical table reproduction also requires the original test set, selection and audio export.
 For legacy alone, use e.g. `--metrics lsd_legacy,gcc_legacy --no-best-of-three`; no HRTF is needed.
 

@@ -24,18 +24,18 @@ from evaluation.metric.fad import FADMetric
 from evaluation.metric.fd import FDMetric
 from evaluation.metric.fsad import FSADMetric
 from evaluation.metric.fsad_legacy import FSADLegacyMetric
-from evaluation.metric.gcc import GCCMetric
+from evaluation.metric.gcc import GCCMetric, GCCLegacyMetric
 from evaluation.metric.kl import KLMetric
 from evaluation.metric.lsd import LSDMetric
 
 METRICS = ("fd", "fad", "kl", "lsd", "lsd_legacy", "clap", "gcc", "gcc_legacy",
-           "crw", "crw_legacy", "fsad", "fsad_legacy")
+           "crw", "fsad", "fsad_legacy")
 DISTRIBUTIONS = {"fd": ("panns_embedding", FDMetric),
                  "fad": ("vggish_patches", FADMetric),
                  "fsad": ("fsad_feature", FSADMetric),
                  "fsad_legacy": ("fsad_legacy_feature", FSADLegacyMetric)}
 STEREO_METRICS = {"lsd", "gcc", "crw", "fsad"}
-LEGACY_METRICS = {"lsd_legacy", "gcc_legacy", "crw_legacy", "fsad_legacy"}
+LEGACY_METRICS = {"lsd_legacy", "gcc_legacy", "fsad_legacy"}
 
 
 def load_manifest(path, audio_root=None):
@@ -159,7 +159,7 @@ def aggregate(records, features, metrics):
 
 def evaluate(args):
     metrics = set(METRICS if args.metrics == "all" else args.metrics.split(","))
-    metrics.update(name + "_legacy" for name in STEREO_METRICS if name in metrics)
+    metrics.update(name + "_legacy" for name in ("lsd", "gcc", "fsad") if name in metrics)
     if not metrics or metrics - set(METRICS):
         raise ValueError("Unknown metrics; choose from " + ",".join(METRICS))
     if args.sample_rate <= 0 or args.batch_size <= 0 or not np.isfinite(args.crw_scale) or args.crw_scale <= 0:
@@ -181,7 +181,7 @@ def evaluate(args):
         "panns_checkpoint": bool(metrics & {"fd", "kl"}),
         "vggish_checkpoint": "fad" in metrics,
         "clap_model": "clap" in metrics,
-        "crw_checkpoint": bool(metrics & {"crw", "fsad", "crw_legacy", "fsad_legacy"}),
+        "crw_checkpoint": bool(metrics & {"crw", "fsad", "fsad_legacy"}),
     }
     for name, needed in required.items():
         value = getattr(args, name)
@@ -193,6 +193,7 @@ def evaluate(args):
     clap = CLAPMetric(args.clap_model, args.device, args.batch_size) if required["clap_model"] else None
     crw = CRWMetric(args.crw_checkpoint, args.device, args.batch_size) if required["crw_checkpoint"] else None
     lsd, gcc, kl = LSDMetric(), GCCMetric(), KLMetric()
+    gcc_legacy = GCCLegacyMetric()
     decoder = BinauralDecoder(args.sofa)
     features, records = {}, []
 
@@ -259,20 +260,15 @@ def evaluate(args):
                 if metrics & LEGACY_METRICS:
                     ref_legacy = FSADLegacyMetric.decode(ref)
                     pred_legacy = FSADLegacyMetric.decode(candidate_audio[selected["pred_key"]])
-                    if metrics & {"crw_legacy", "fsad_legacy"}:
+                    if "fsad_legacy" in metrics:
                         for key, stereo in ((ref_key, ref_legacy), (selected["pred_key"], pred_legacy)):
                             if "fsad_legacy_feature" not in features[key]:
-                                item = crw.extract(stereo, args.sample_rate)
-                                features[key].update(fsad_legacy_feature=item["fsad_feature"],
-                                                     legacy_itd_ms=item["itd_ms"])
+                                features[key]["fsad_legacy_feature"] = crw.extract(
+                                    stereo, args.sample_rate)["fsad_feature"]
                     if "lsd_legacy" in metrics:
                         selected["metrics"]["lsd_legacy"] = lsd.compute(ref_legacy, pred_legacy)
                     if "gcc_legacy" in metrics:
-                        selected["metrics"]["gcc_legacy"] = gcc.compute(ref_legacy, pred_legacy, args.sample_rate)
-                    if "crw_legacy" in metrics:
-                        selected["metrics"]["crw_legacy"] = crw.compute(
-                            features[ref_key]["legacy_itd_ms"],
-                            features[selected["pred_key"]]["legacy_itd_ms"]) * args.crw_scale
+                        selected["metrics"]["gcc_legacy"] = gcc_legacy.compute(ref_legacy, pred_legacy, args.sample_rate)
                     if not all(np.isfinite(value) for value in selected["metrics"].values()):
                         raise ValueError("Legacy metric returned NaN or Inf")
                 records.append(selected)
@@ -331,11 +327,11 @@ def print_summary(result, output=None):
         if name not in pooled:
             continue
         label = {"gcc": "GCC (x1e4)", "gcc_legacy": "GCC_LEGACY (x1e4)",
-                 "crw": "CRW (ms^2)", "crw_legacy": "CRW_LEGACY (ms^2)"}.get(name, name.upper())
+                 "crw": "CRW (ms^2)"}.get(name, name.upper())
         values = [result["macro"].get(name), pooled[name]]
         values = ["N/A" if value is None else f"{value:.6g}" for value in values]
         print(f"{label:<20}{values[0]:>14}{values[1]:>14}")
-    if ("crw" in pooled or "crw_legacy" in pooled) and result["settings"]["crw_scale"] != 1:
+    if "crw" in pooled and result["settings"]["crw_scale"] != 1:
         print(f"CRW display scale: {result['settings']['crw_scale']:g}")
     if output:
         print(f"Details: {output}")
@@ -355,7 +351,7 @@ def main():
     parser.add_argument("--vggish-checkpoint", type=Path)
     parser.add_argument("--clap-model", type=Path)
     parser.add_argument("--crw-checkpoint", type=Path, help="FreeMusic-StereoCRW-1024.pth.tar")
-    parser.add_argument("--crw-scale", type=float, default=1.0, help="Default raw ms^2; 10000 for old display scale")
+    parser.add_argument("--crw-scale", type=float, default=1.0, help="CRW display scale (default raw ms^2)")
     parser.add_argument("--output", type=Path, help="Save detailed JSON; terminal shows a summary")
     args = parser.parse_args()
     if args.output and (args.output.suffix.lower() != ".json"

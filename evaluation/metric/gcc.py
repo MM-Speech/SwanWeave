@@ -31,3 +31,23 @@ class GCCMetric:
         ref = self.profile(reference, sample_rate)
         pred = self.profile(prediction, sample_rate)
         return float(np.mean((ref - pred) ** 2) * 1e4)
+
+
+class GCCLegacyMetric(GCCMetric):
+    """May stereo GCC: original lag bounds and additive-epsilon normalization."""
+
+    def profile(self, stereo, sample_rate):
+        audio = np.asarray(stereo)
+        if audio.ndim != 2 or audio.shape[1] != 2 or len(audio) == 0:
+            raise ValueError("GCC requires nonempty [samples, 2] stereo")
+        if not np.isfinite(audio).all() or sample_rate <= 0:
+            raise ValueError("GCC requires finite audio and a positive sample rate")
+        n_fft = 1 << (2 * len(audio) - 2).bit_length()
+        left = np.fft.rfft(audio[:, 0], n=n_fft)
+        right = np.fft.rfft(audio[:, 1], n=n_fft)
+        cross = left * right.conj()
+        cross /= np.maximum(np.abs(cross), 1e-8)
+        correlation = np.fft.irfft(cross, n=n_fft)
+        shift = min(int(round(float(self.max_tau_ms) * 1e-3 * int(sample_rate))), n_fft // 2)
+        profile = np.concatenate((correlation[-shift:], correlation[:shift + 1]))
+        return profile / (np.linalg.norm(profile) + 1e-8)
