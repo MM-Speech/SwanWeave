@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 # Shared root for source datasets and processing outputs. Set your own path.
-DATA_ROOT = Path('/mnt/bn/sa-ag-data/leike/spatial_edit/dataset_test')
+DATA_ROOT = Path('your own data path')
 
 # Source datasets. Make these directories and put the datasets in them. 
 # These defaults match the layouts in configs/*.json.
