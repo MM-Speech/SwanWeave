@@ -23,15 +23,19 @@ from evaluation.metric.crw import CRWMetric
 from evaluation.metric.fad import FADMetric
 from evaluation.metric.fd import FDMetric
 from evaluation.metric.fsad import FSADMetric
+from evaluation.metric.fsad_legacy import FSADLegacyMetric
 from evaluation.metric.gcc import GCCMetric
 from evaluation.metric.kl import KLMetric
 from evaluation.metric.lsd import LSDMetric
 
-METRICS = ("fd", "fad", "kl", "lsd", "clap", "gcc", "crw", "fsad")
+METRICS = ("fd", "fad", "kl", "lsd", "lsd_legacy", "clap", "gcc", "gcc_legacy",
+           "crw", "crw_legacy", "fsad", "fsad_legacy")
 DISTRIBUTIONS = {"fd": ("panns_embedding", FDMetric),
                  "fad": ("vggish_patches", FADMetric),
-                 "fsad": ("fsad_feature", FSADMetric)}
+                 "fsad": ("fsad_feature", FSADMetric),
+                 "fsad_legacy": ("fsad_legacy_feature", FSADLegacyMetric)}
 STEREO_METRICS = {"lsd", "gcc", "crw", "fsad"}
+LEGACY_METRICS = {"lsd_legacy", "gcc_legacy", "crw_legacy", "fsad_legacy"}
 
 
 def load_manifest(path, audio_root=None):
@@ -155,17 +159,19 @@ def aggregate(records, features, metrics):
 
 def evaluate(args):
     metrics = set(METRICS if args.metrics == "all" else args.metrics.split(","))
+    metrics.update(name + "_legacy" for name in STEREO_METRICS if name in metrics)
     if not metrics or metrics - set(METRICS):
         raise ValueError("Unknown metrics; choose from " + ",".join(METRICS))
     if args.sample_rate <= 0 or args.batch_size <= 0 or not np.isfinite(args.crw_scale) or args.crw_scale <= 0:
         raise ValueError("sample-rate, batch-size and crw-scale must be positive")
     rows = load_manifest(args.manifest, args.audio_root)
     best_of_three = not getattr(args, "no_best_of_three", False)
-    selection_metrics = [name for name in METRICS if name in metrics and name not in DISTRIBUTIONS]
+    selection_metrics = [name for name in METRICS
+                         if name in metrics and name not in DISTRIBUTIONS and name not in LEGACY_METRICS]
     if best_of_three and not selection_metrics:
         raise ValueError(
             "Best-of-three needs KL/LSD/CLAP/GCC/CRW in --metrics; "
-            "use --no-best-of-three to evaluate only distribution metrics")
+            "use --no-best-of-three to evaluate only distribution/legacy metrics")
     candidates_by_pair = candidate_groups(rows, best_of_three)
     if metrics & DISTRIBUTIONS.keys() and len({row["target_path"] for row in rows}) < 2:
         raise ValueError("Distribution metrics require at least two distinct reference clips")
@@ -175,7 +181,7 @@ def evaluate(args):
         "panns_checkpoint": bool(metrics & {"fd", "kl"}),
         "vggish_checkpoint": "fad" in metrics,
         "clap_model": "clap" in metrics,
-        "crw_checkpoint": bool(metrics & {"crw", "fsad"}),
+        "crw_checkpoint": bool(metrics & {"crw", "fsad", "crw_legacy", "fsad_legacy"}),
     }
     for name, needed in required.items():
         value = getattr(args, name)
@@ -199,7 +205,7 @@ def evaluate(args):
                 item["panns_embedding"], item["panns_probs"] = embeddings[0], probabilities[0]
             if vggish is not None:
                 item["vggish_patches"] = vggish.extract([mono])[0]
-            if crw is not None:
+            if metrics & {"crw", "fsad"}:
                 item.update(crw.extract(stereo, args.sample_rate))
             features[key] = item
         return features[key]
@@ -213,10 +219,13 @@ def evaluate(args):
                               if metrics & STEREO_METRICS else None)
                 ref_features = extract(ref_key, ref, ref_stereo)
                 candidate_records, mono_predictions = [], []
+                candidate_audio = {}
                 for row in candidates:
                     pred, pred_duration = read_audio(row["pred_path"], args.sample_rate)
                     pred = fit_length(pred, len(ref))
                     pred_key = (row["pred_path"], len(ref))
+                    if metrics & LEGACY_METRICS:
+                        candidate_audio[pred_key] = pred
                     pred_stereo = (decoder.decode(pred, args.sample_rate)[:len(ref)]
                                    if metrics & STEREO_METRICS else None)
                     pred_features = extract(pred_key, pred, pred_stereo)
@@ -247,6 +256,25 @@ def evaluate(args):
                     raise ValueError("Metric returned NaN or Inf")
                 selected = (select_candidate(candidate_records, selection_metrics) if best_of_three
                             else candidate_records[0])
+                if metrics & LEGACY_METRICS:
+                    ref_legacy = FSADLegacyMetric.decode(ref)
+                    pred_legacy = FSADLegacyMetric.decode(candidate_audio[selected["pred_key"]])
+                    if metrics & {"crw_legacy", "fsad_legacy"}:
+                        for key, stereo in ((ref_key, ref_legacy), (selected["pred_key"], pred_legacy)):
+                            if "fsad_legacy_feature" not in features[key]:
+                                item = crw.extract(stereo, args.sample_rate)
+                                features[key].update(fsad_legacy_feature=item["fsad_feature"],
+                                                     legacy_itd_ms=item["itd_ms"])
+                    if "lsd_legacy" in metrics:
+                        selected["metrics"]["lsd_legacy"] = lsd.compute(ref_legacy, pred_legacy)
+                    if "gcc_legacy" in metrics:
+                        selected["metrics"]["gcc_legacy"] = gcc.compute(ref_legacy, pred_legacy, args.sample_rate)
+                    if "crw_legacy" in metrics:
+                        selected["metrics"]["crw_legacy"] = crw.compute(
+                            features[ref_key]["legacy_itd_ms"],
+                            features[selected["pred_key"]]["legacy_itd_ms"]) * args.crw_scale
+                    if not all(np.isfinite(value) for value in selected["metrics"].values()):
+                        raise ValueError("Legacy metric returned NaN or Inf")
                 records.append(selected)
                 progress.update(len(candidates))
             except (OSError, ValueError, RuntimeError) as error:
@@ -279,6 +307,8 @@ def evaluate(args):
             "sample_rate": args.sample_rate, "sofa": str(decoder.sofa_path) if decoder.sofa_path else None,
             "gcc_scale": 1e4, "lsd_definition": "log10 power ratio, without factor 10",
             "crw_unit": "ms^2", "crw_scale": args.crw_scale,
+            "legacy_decoder": ("sqrt(2)*W +/- 0.7*Y; joint peak limit 0.99; native stereo unchanged"
+                               if metrics & LEGACY_METRICS else None),
             "clap_text": ("mean of all three group instructions" if best_of_three
                           else "paired instruction") if clap is not None else None,
             "duration": "Reference length; prediction padded/cropped; extra HRIR tail excluded",
@@ -296,15 +326,16 @@ def print_summary(result, output=None):
           f"{result['pooled']['count']} selected | {len(result['by_edit_type'])} edit types")
     names = ", ".join(name.upper() for name in selection["metrics"])
     print(f"Selection: {selection['mode']}" + (f" ({names})" if names else ""))
-    print(f"{'Metric':<12}{'Macro':>14}{'Pooled':>14}")
+    print(f"{'Metric':<20}{'Macro':>14}{'Pooled':>14}")
     for name in METRICS:
         if name not in pooled:
             continue
-        label = {"gcc": "GCC (x1e4)", "crw": "CRW (ms^2)"}.get(name, name.upper())
+        label = {"gcc": "GCC (x1e4)", "gcc_legacy": "GCC_LEGACY (x1e4)",
+                 "crw": "CRW (ms^2)", "crw_legacy": "CRW_LEGACY (ms^2)"}.get(name, name.upper())
         values = [result["macro"].get(name), pooled[name]]
         values = ["N/A" if value is None else f"{value:.6g}" for value in values]
-        print(f"{label:<12}{values[0]:>14}{values[1]:>14}")
-    if "crw" in pooled and result["settings"]["crw_scale"] != 1:
+        print(f"{label:<20}{values[0]:>14}{values[1]:>14}")
+    if ("crw" in pooled or "crw_legacy" in pooled) and result["settings"]["crw_scale"] != 1:
         print(f"CRW display scale: {result['settings']['crw_scale']:g}")
     if output:
         print(f"Details: {output}")

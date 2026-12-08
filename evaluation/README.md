@@ -1,7 +1,7 @@
 # Evaluation
 
 Each metric is a class in its own file under `metric/`: `FDMetric`, `FADMetric`, `KLMetric`,
-`LSDMetric`, `CLAPMetric`, `GCCMetric`, `CRWMetric` and `FSADMetric`.
+`LSDMetric`, `CLAPMetric`, `GCCMetric`, `CRWMetric`, `FSADMetric` and `FSADLegacyMetric`.
 Dependencies: numpy, scipy, soundfile, h5py, tqdm, torch, torchvision, transformers.
 
 Input JSONL: each edit pair has three predictions, one for each instruction.
@@ -16,7 +16,7 @@ Groups use an explicit `pair_id` or the sample-ID prefix before `/caption_0..2`.
 Each group must have exactly three candidates sharing the target and edit type.
 `wav_path` may replace `target_path`; CLAP requires the editing instruction in `caption`.
 
-Run all eight metrics from the project root with local weights:
+Run all metrics from the project root with local weights:
 ```bash
 CUDA_VISIBLE_DEVICES=0 python -m evaluation.evaluate \
   --manifest /path/to/pairs.jsonl --device cuda:0 \
@@ -51,6 +51,15 @@ KL(reference || prediction); CLAP uses the unfused larger_clap_general model.
 CRW is clip-average ITD error in ms²; FSAD compares network-embedding distributions.
 **StereoCRW is their shared pretrained network, not an additional metric**;
 its implementation is inside `metric/crw.py`. GCC is MSE multiplied by 10,000; LSD uses log10 power ratios without a factor of 10.
+
+Requesting LSD/GCC/CRW/FSAD also reports the corresponding `*_LEGACY` scores.
+All legacy scores use the historical horizontal decoder `L/R = sqrt(2)*W +/- 0.7*Y`,
+with a joint peak limit of 0.99; native stereo is unchanged. They share the same selected
+clips, reference duration, metric formulas and units as the current versions.
+Legacy scores are computed only after selection and never enter candidate ranking;
+CRW and FSAD share one legacy feature extraction per clip.
+Historical table reproduction also requires the original test set, selection and audio export.
+For legacy alone, use e.g. `--metrics lsd_legacy,gcc_legacy --no-best-of-three`; no HRTF is needed.
 
 Output includes pooled scores, scores per edit type and their equal-weight macro.
 Distribution metrics require two distinct clips per side; insufficient groups
