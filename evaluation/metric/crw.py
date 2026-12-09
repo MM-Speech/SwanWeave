@@ -2,7 +2,7 @@
 
 Protocol: 16 kHz, 1024-sample patches at stride 4, 49 patches per 100 ms
 window, ResNet9 with 128 outputs, +/-1.5 ms ITD search, temperature 0.05.
-FSAD pools the raw left/right network embeddings into 10 temporal bins each.
+FSAD pools the raw left/right network embeddings into 15 temporal bins each.
 Network and STFT follow https://github.com/IFICL/stereocrw.
 
 The upstream encoder is MIT licensed:
@@ -48,7 +48,7 @@ class CRWMetric:
     window_samples = 1600
     max_delay_ms = 1.5
     temperature = 0.05
-    fsad_bins = 10
+    fsad_bins = 15
 
     def __init__(self, checkpoint, device="cpu", batch_size=32):
         if not isinstance(batch_size, int) or batch_size < 1:
