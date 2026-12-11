@@ -27,11 +27,13 @@ from evaluation.metric.gcc import GCCMetric
 from evaluation.metric.kl import KLMetric
 from evaluation.metric.lsd import LSDMetric
 
-METRICS = ("fd", "fad", "kl", "lsd", "clap", "gcc", "crw", "fsad")
+METRICS = ("fd", "fad", "kl", "lsd", "clap",
+           "gcc", "gcc_6", "crw", "fsad", "fsad_20")
 DISTRIBUTIONS = {"fd": ("panns_embedding", FDMetric),
                  "fad": ("vggish_patches", FADMetric),
-                 "fsad": ("fsad_feature", FSADMetric)}
-STEREO_METRICS = {"lsd", "gcc", "crw", "fsad"}
+                 "fsad": ("fsad_feature", FSADMetric),
+                 "fsad_20": ("fsad_feature_20", FSADMetric)}
+STEREO_METRICS = {"lsd", "gcc", "gcc_6", "crw", "fsad", "fsad_20"}
 
 
 def load_manifest(path, audio_root=None):
@@ -163,9 +165,11 @@ def evaluate(args):
     best_of_three = not getattr(args, "no_best_of_three", False)
     selection_metrics = [name for name in METRICS
                          if name in metrics and name not in DISTRIBUTIONS]
+    if "gcc" in selection_metrics and "gcc_6" in selection_metrics:
+        selection_metrics.remove("gcc_6")
     if best_of_three and not selection_metrics:
         raise ValueError(
-            "Best-of-three needs KL/LSD/CLAP/GCC/CRW in --metrics; "
+            "Best-of-three needs KL/LSD/CLAP/GCC/GCC_6/CRW in --metrics; "
             "use --no-best-of-three to evaluate only distribution metrics")
     candidates_by_pair = candidate_groups(rows, best_of_three)
     if metrics & DISTRIBUTIONS.keys() and len({row["target_path"] for row in rows}) < 2:
@@ -176,7 +180,7 @@ def evaluate(args):
         "panns_checkpoint": bool(metrics & {"fd", "kl"}),
         "vggish_checkpoint": "fad" in metrics,
         "clap_model": "clap" in metrics,
-        "crw_checkpoint": bool(metrics & {"crw", "fsad"}),
+        "crw_checkpoint": bool(metrics & {"crw", "fsad", "fsad_20"}),
     }
     for name, needed in required.items():
         value = getattr(args, name)
@@ -188,6 +192,8 @@ def evaluate(args):
     clap = CLAPMetric(args.clap_model, args.device, args.batch_size) if required["clap_model"] else None
     crw = CRWMetric(args.crw_checkpoint, args.device, args.batch_size) if required["crw_checkpoint"] else None
     lsd, gcc, kl = LSDMetric(), GCCMetric(), KLMetric()
+    gcc_6 = GCCMetric(max_tau_ms=6.0)
+    extra_fsad_bins = (20,) if "fsad_20" in metrics else ()
     decoder = BinauralDecoder(args.sofa)
     features, records = {}, []
 
@@ -200,8 +206,8 @@ def evaluate(args):
                 item["panns_embedding"], item["panns_probs"] = embeddings[0], probabilities[0]
             if vggish is not None:
                 item["vggish_patches"] = vggish.extract([mono])[0]
-            if metrics & {"crw", "fsad"}:
-                item.update(crw.extract(stereo, args.sample_rate))
+            if crw is not None:
+                item.update(crw.extract(stereo, args.sample_rate, extra_fsad_bins=extra_fsad_bins))
             features[key] = item
         return features[key]
 
@@ -229,6 +235,8 @@ def evaluate(args):
                         scores["lsd"] = lsd.compute(ref_stereo, pred_stereo)
                     if "gcc" in metrics:
                         scores["gcc"] = gcc.compute(ref_stereo, pred_stereo, args.sample_rate)
+                    if "gcc_6" in metrics:
+                        scores["gcc_6"] = gcc_6.compute(ref_stereo, pred_stereo, args.sample_rate)
                     if "crw" in metrics:
                         scores["crw"] = crw.compute(ref_features["itd_ms"], pred_features["itd_ms"]) * args.crw_scale
                     if clap is not None:
@@ -279,10 +287,12 @@ def evaluate(args):
         "settings": {
             "sample_rate": args.sample_rate, "sofa": str(decoder.sofa_path) if decoder.sofa_path else None,
             "gcc_scale": 1e4, "gcc_max_tau_ms": gcc.max_tau_ms,
+            **({"gcc_6_max_tau_ms": gcc_6.max_tau_ms} if "gcc_6" in metrics else {}),
             "lsd_definition": "log10 power ratio, without factor 10",
             "crw_unit": "ms^2", "crw_scale": args.crw_scale,
             "fsad_bins": crw.fsad_bins if "fsad" in metrics else None,
-            "fsad_scale": FSADMetric.scale if "fsad" in metrics else None,
+            **({"fsad_20_bins": extra_fsad_bins[0]} if extra_fsad_bins else {}),
+            "fsad_scale": FSADMetric.scale if metrics & {"fsad", "fsad_20"} else None,
             "clap_text": ("mean of all three group instructions" if best_of_three
                           else "paired instruction") if clap is not None else None,
             "duration": "Reference length; prediction padded/cropped; extra HRIR tail excluded",

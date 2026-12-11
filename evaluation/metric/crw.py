@@ -123,14 +123,16 @@ class CRWMetric:
             itd = itd[:, max_offset:-max_offset]
         return float(itd.mean(axis=-1).mean())
 
-    def _pool_embedding(self, features: np.ndarray) -> np.ndarray:
+    def _pool_embedding(self, features: np.ndarray, bins: int | None = None) -> np.ndarray:
+        if bins is None:
+            bins = self.fsad_bins
         torch = self._torch
         tensor = torch.from_numpy(features.reshape(-1, features.shape[-1]).T[None])
-        pooled = torch.nn.functional.adaptive_avg_pool1d(tensor, self.fsad_bins)
+        pooled = torch.nn.functional.adaptive_avg_pool1d(tensor, bins)
         return pooled[0].T.reshape(-1).numpy()
 
-    def extract(self, stereo: np.ndarray, sample_rate: int) -> dict:
-        """Extract from [samples, 2] stereo; this never decodes FOA or reads audio."""
+    def extract(self, stereo: np.ndarray, sample_rate: int, *, extra_fsad_bins=()) -> dict:
+        """Extract ITD and pool the same per-ear features for each requested FSAD resolution."""
         stereo = np.asarray(stereo, dtype=np.float32)
         if stereo.ndim != 2 or stereo.shape[1] != 2 or len(stereo) == 0:
             raise ValueError("StereoCRW expects nonempty stereo audio with shape [samples, 2]")
@@ -159,11 +161,13 @@ class CRWMetric:
             encoded = self._encode_patches(patches.reshape(-1, self.patch_size))
             features.append(encoded.reshape(len(windows), self.patch_num, -1))
 
-        embedding = np.concatenate([self._pool_embedding(feature) for feature in features])
-        return {
-            "itd_ms": self._mean_itd_ms(features[0], features[1]),
-            "fsad_feature": embedding.astype(np.float32, copy=False),
-        }
+        result = {"itd_ms": self._mean_itd_ms(features[0], features[1])}
+        outputs = {"fsad_feature": self.fsad_bins}
+        outputs.update({f"fsad_feature_{bins}": bins for bins in extra_fsad_bins})
+        for name, bins in outputs.items():
+            embedding = np.concatenate([self._pool_embedding(feature, bins) for feature in features])
+            result[name] = embedding.astype(np.float32, copy=False)
+        return result
 
     @staticmethod
     def compute(reference_itd_ms: float, prediction_itd_ms: float) -> float:
